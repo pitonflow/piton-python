@@ -1,0 +1,166 @@
+# Piton Python SDK
+
+Zero-dependency Python Remote Worker & Control Plane API client for Piton (Python 3.10+).
+
+Pass a workspace-bound API key; the SDK sends no workspace-selection header. The base URL may
+be the server origin, a reverse-proxy prefix, or end in `/api` or `/api/v1`; v1 is appended
+exactly once. `register_workflow` registers a definition at `/api/v1/workflows`, while
+`start_workflow` starts a run at `/api/v1/runs`. `get_workflow` returns the wire detail
+`{"run": ..., "attempts": ...}`; run objects identify themselves with `run_id`.
+
+## Quick Start
+
+With private repository access and GitHub SSH authentication, install in a virtual environment:
+
+```sh
+python3 -m pip install "piton-sdk @ git+ssh://git@github.com/pitonflow/piton-python.git@main"
+```
+
+From the SDK directory you can also use `python3 -m pip install .` or
+`python3 -m pip install '.[crypto]'`. The package is not published to PyPI.
+Use `PitonClient(api_key=key)` for https://pitonflow.com. The demo below uses an
+explicit `PITON_URL` so both processes connect to the same test server. Export
+`PITON_API_KEY` with both client and worker scopes. Save the first block as
+`worker.py` and run `python3 worker.py`.
+Without source access use the [HTTP quickstart](https://pitonflow.com/docs#quickstart).
+
+```python
+import os
+from dataclasses import dataclass
+
+from piton import PitonClient, Step, StepContext, Workflow, wait_for_signal
+
+client = PitonClient(
+    base_url=os.environ["PITON_URL"],
+    api_key=os.environ["PITON_API_KEY"],
+)
+
+
+@dataclass
+class Order:
+    order_id: str
+    express: bool = False
+
+
+def validate_order(ctx: StepContext[Order]) -> dict:
+    """Check that the order can be shipped."""
+    return {"valid": True, "order": ctx.input.order_id}
+
+
+def await_approval(ctx: StepContext):
+    if ctx.resume and ctx.resume.kind == "signal":
+        return ctx.resume.payload
+    return wait_for_signal("approval", ctx.workflow_key)
+
+
+client.register_workflow(
+    Workflow(
+        type="order_pipeline",
+        description="Ship an order once somebody approved it",
+        steps=[
+            Step(name="validate_order", activity=validate_order, timeout_ms=10_000, max_retry=1),
+            Step(name="await_approval", activity=await_approval, depends_on=["validate_order"]),
+        ],
+    )
+)
+
+client.run_worker(concurrency=4)
+```
+
+In a second process, start the run and send a decision. A signal sent before the wait is stored
+until a matching step consumes it. A return value of False means no immediate wake-up.
+
+```python
+import os
+from piton import PitonClient
+
+client = PitonClient(os.environ["PITON_URL"], os.environ["PITON_API_KEY"])
+workflow_id, _ = client.start_workflow("order_pipeline", "order:123", {"order_id": "123"})
+client.deliver_signal(
+    workflow_id, "approval", "order:123", payload={"approved": True, "by": "dana"},
+    signal_id=f"{workflow_id}:approval:1",
+)
+```
+
+`ctx.resume.kind` is `"signal"`, `"poll"` if `poll_fallback_ms` passed first, or `"timer"` after
+`sleep`. A retried step gets the same `resume` again.
+
+## Async workers
+
+Use `await client.run_worker_async(concurrency=4)` inside an existing event loop.
+Coroutine activities run on that loop, so they can share an async database pool.
+Synchronous activities and polling use threads. The other client methods are
+blocking, so use `asyncio.to_thread` when calling them from the event loop.
+
+```python
+import asyncio
+from piton import Step, Workflow
+
+async def fetch(ctx):
+    await asyncio.sleep(0)
+    return {"received": ctx.input}
+
+async def serve(client):
+    workflow = Workflow(type="async_demo", steps=[Step(name="fetch", activity=fetch, max_retry=1)])
+    await asyncio.to_thread(client.register_workflow, workflow)
+    await client.run_worker_async(concurrency=2)
+```
+
+Cancel the worker task to stop polling. Interrupted async activities are cancelled
+and unreported claims expire. Synchronous code may still finish in its thread.
+Use Piton's `sleep` directive for durable delays across restarts.
+
+## Recovering a run
+
+`max_retry=1` allows one extra attempt. The default is zero. If a worker disappears, another
+worker discovers the interruption after lease expiry. With no retries left the run fails
+unless the step is configured to skip. After fixing the cause, use
+`client.replay_workflow(workflow_id)` on a failed run. Completed steps keep their outputs.
+To save progress within one step, return `yield_step(checkpoint={"page": 2})` or
+`sleep(1000, checkpoint={"page": 2})` and read `ctx.checkpoint` on re-entry.
+Use a stable idempotency key for external writes.
+
+For a new run, pass either `version="v2"` or `alias="canary"` to `start_workflow`.
+Omit both to use the default. Keep the original worker version available for existing runs.
+
+## Typed input
+
+`StepContext[Order]` turns `ctx.input` into an `Order`, and tells Piton what the workflow takes:
+
+- A run whose input does not fit is refused when it is started, with the name of each wrong field.
+- The console shows the fields, and the first paragraph of each step's docstring.
+
+The type can be a dataclass, a `TypedDict` or a Pydantic model, defined at the top level of a
+module. Use `Annotated[str, "What to research"]` to describe a field. Steps that declare a type must
+all declare the same one. A plain `StepContext` still gets the input as a dict.
+
+```python
+client.start_workflow("order_pipeline", "order:123", Order("123"))
+```
+
+Runs already started keep their input when the type changes. Give new fields a default, so that
+those runs can still be read.
+
+The server cannot look into encrypted input. A client that registered the workflow checks the input
+before encrypting it, and the worker checks it again when the step runs.
+
+## Errors
+
+A refused request raises `PitonAPIError`. The client returns only the `data` of a successful response.
+
+```python
+from piton import PitonAPIError, RunNotFoundError
+
+try:
+    client.get_workflow(wf_id)
+except RunNotFoundError:
+    ...
+except PitonAPIError as exc:
+    print(exc.code, exc.reason, exc.request_id)
+```
+
+## Development
+
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+```
