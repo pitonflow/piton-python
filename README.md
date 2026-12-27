@@ -172,6 +172,10 @@ except PitonAPIError as exc:
     print(exc)
 ```
 
+## Workflow keys
+
+The `workflow_key` allows internal spaces but no leading or trailing spaces. Invalid or oversized keys are rejected before sending a request. Never truncate a key to fit. Use a short, stable ID such as `order:12345`.
+
 ## Worker privacy
 
 The client accepts a string API key. Reading `client.api_key` returns a masked
@@ -201,3 +205,46 @@ This SDK sends `action` to `/api/v1/workers/report`.
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
+
+## Workflow request limits
+
+String lengths count Unicode code points before trimming. Dependency names follow the step name limit. Poll targets follow the workflow type limit. Never truncate identifiers.
+
+<!-- limits -->
+
+| Field | Maximum | Unit |
+|---|---:|---|
+| `type` | 128 | Unicode code points |
+| `workflow_key` | 256 | Unicode code points |
+| `name` | 128 | Unicode code points |
+| `description` | 2000 | Unicode code points |
+| `version` | 128 | Unicode code points |
+| `alias` | 64 | Unicode code points |
+| `signal_type` | 128 | Unicode code points |
+| `wait_key` | 256 | Unicode code points |
+| `signal_id` | 256 | Unicode code points |
+| `claim_token` | 256 | Unicode code points |
+| `worker_id` | 128 | Unicode code points |
+| `hostname` | 128 | Unicode code points |
+| `sdk` | 64 | Unicode code points |
+| `search` | 256 | Unicode code points |
+| `status` | 32 | Unicode code points |
+| `on_failed` | 32 | Unicode code points |
+| `steps` | 256 | count |
+| `depends_on` | 64 | count |
+| `definitions` | 256 | count |
+| `workflow_types` | 256 | count |
+| `limit` | 200 | count |
+| `max_retry` | 100 | count |
+| `lease_ms` | 300000 | ms |
+| `wait_ms` | 25000 | ms |
+| `timeout_ms` | 86400000 | ms |
+| `sleep_ms` | 31536000000 | ms |
+| `poll_fallback_ms` | 31536000000 | ms |
+| `retry_base_ms` | 31536000000 | ms |
+| `retry_max_ms` | 31536000000 | ms |
+| `elapsed_ms` | 31536000000 | ms |
+
+Workflow types and step names allow multilingual text, internal spaces and punctuation except angle brackets. Versions allow `[A-Za-z0-9_.+-]`, aliases allow `[A-Za-z0-9_.-]`. `workflow_key`, `signal_id` and `wait_key` accept visible characters and internal spaces, e.g. `order/2026/12345`. Do not pad names or keys with spaces. Metadata rejects control, zero-width and bidi formatting characters. Descriptions allow LF and CRLF. JSON payloads retain their content.
+
+<!-- end limits -->

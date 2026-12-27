@@ -561,7 +561,7 @@ class PitonPythonSDKTest(unittest.TestCase):
                 data = (
                     {"run_id": "run-1", "activated": True}
                     if self.command == "POST"
-                    else {"run": {"run_id": "id/part"}, "attempts": []}
+                    else {"run": {"run_id": "id/part?"}, "attempts": []}
                 )
                 raw = json.dumps({"code": 0, "message": "ok", "data": data}).encode()
                 self.send_response(200)
@@ -574,15 +574,15 @@ class PitonPythonSDKTest(unittest.TestCase):
         try:
             self.use_origin(f"http://127.0.0.1:{server.server_address[1]}")
             client = PitonClient(api_key="key")
-            client.set_alias("order/blue", "canary?", "v2")
-            self.assertEqual(client.start_workflow("order/blue", "business/key")[0], "run-1")
-            self.assertEqual(client.get_workflow("id/part")["run"]["run_id"], "id/part")
+            client.set_alias("order/blue", "canary.v1", "v1.2.0+build.3")
+            self.assertEqual(client.start_workflow("订单处理", "order/2026/客户 A#123")[0], "run-1")
+            self.assertEqual(client.get_workflow("id/part?")["run"]["run_id"], "id/part?")
             self.assertEqual(
                 paths,
                 [
-                    "PUT /api/v1/workflows/order%2Fblue/aliases/canary%3F",
+                    "PUT /api/v1/workflows/order%2Fblue/aliases/canary.v1",
                     "POST /api/v1/runs",
-                    "GET /api/v1/runs/id%2Fpart",
+                    "GET /api/v1/runs/id%2Fpart%3F",
                 ],
             )
             self.assertEqual(tenant_headers, [None, None, None])

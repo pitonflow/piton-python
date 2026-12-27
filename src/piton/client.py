@@ -20,7 +20,7 @@ from enum import Enum
 from importlib import metadata
 from typing import TYPE_CHECKING, Any, Generic
 
-from . import typed
+from . import limits, typed
 from .codec import PayloadCodec
 from .errors import PitonAPIError, _valid_request_id, api_error, parse_response
 
@@ -133,8 +133,37 @@ class Directive:
     poll_fallback_ms: int = 0
 
 
+class _LimitError(ValueError, NonRetryableError):
+    """Retrying the same request cannot fix an out-of-range field."""
+
+
+def _text(field: str, value: str | None, maximum: int) -> None:
+    if value is not None and len(value) > maximum:
+        raise _LimitError(f"{field} exceeds limit of {maximum} Unicode code points")
+    if value is not None and not limits.valid_text(field, value):
+        raise _LimitError(f"{field} contains unsupported characters")
+
+
+def _number(field: str, value: int, maximum: int) -> None:
+    if not 0 <= value <= maximum:
+        raise _LimitError(f"{field} outside limits 0..{maximum}")
+
+
+def _target(name: str, version: str | None, alias: str | None = None) -> None:
+    _text("type", name, limits.TYPE)
+    _text("version", version, limits.VERSION)
+    _text("alias", alias, limits.ALIAS)
+
+
+def _signal(signal_type: str, wait_key: str, signal_id: str | None = None) -> None:
+    _text("signal_type", signal_type, limits.SIGNAL_TYPE)
+    _text("wait_key", wait_key, limits.WAIT_KEY)
+    _text("signal_id", signal_id, limits.SIGNAL_ID)
+
+
 def sleep(delay_ms: int, checkpoint: Any = None) -> Directive:
     """Suspend the step for delay_ms without holding a worker or consuming retries."""
+    _number("sleep_ms", delay_ms, limits.SLEEP_MS)
     return Directive(outcome="sleep", sleep_ms=int(delay_ms), checkpoint=checkpoint)
 
 
@@ -146,6 +175,8 @@ def wait_for_signal(
     poll_fallback_ms: int = 0,
 ) -> Directive:
     """Suspend the step until a matching external signal is delivered."""
+    _signal(signal_type, wait_key)
+    _number("poll_fallback_ms", poll_fallback_ms, limits.POLL_FALLBACK_MS)
     return Directive(
         outcome="wait_signal",
         signal_type=signal_type,
@@ -228,6 +259,8 @@ class PitonClient:
     ) -> None:
         self.api_key = api_key
         self.request_timeout_s = request_timeout_s
+        _number("lease_ms", lease_ms, limits.LEASE_MS)
+        _number("wait_ms", poll_wait_ms, limits.WAIT_MS)
         self.lease_ms = lease_ms
         self.poll_wait_ms = poll_wait_ms
         self.heartbeat_interval_s = heartbeat_interval_s
@@ -257,10 +290,21 @@ class PitonClient:
         if not workflow.type or not workflow.steps:
             raise ValueError("piton: workflow type and steps are required")
 
+        _target(workflow.type, workflow.version)
+        _text("description", workflow.description, limits.DESCRIPTION)
+        _number("steps", len(workflow.steps), limits.STEPS)
         specs: list[dict[str, Any]] = []
         handlers: dict[str, ActivityFunc] = {}
         input_types: dict[str, Any] = {}
         for step in workflow.steps:
+            _text("step.name", step.name, limits.NAME)
+            _text("step.description", step.description, limits.DESCRIPTION)
+            _text("step.on_failed", step.on_failed, limits.ON_FAILED)
+            _number("timeout_ms", step.timeout_ms, limits.TIMEOUT_MS)
+            _number("max_retry", step.max_retry, limits.MAX_RETRY)
+            _number("depends_on", len(step.depends_on), limits.DEPENDS_ON)
+            for dependency in step.depends_on:
+                _text("dependency name", dependency, limits.NAME)
             if not step.name:
                 raise ValueError("piton: step name is required")
             if not callable(step.activity):
@@ -312,6 +356,7 @@ class PitonClient:
 
     def set_alias(self, workflow_type: str, alias: str, version: str) -> None:
         """Point a mutable alias (such as 'default' or 'canary') to an existing version."""
+        _target(workflow_type, version, alias)
         self._request_json(
             "PUT",
             f"/api/v1/workflows/{urllib.parse.quote(workflow_type, safe='')}/aliases/{urllib.parse.quote(alias, safe='')}",
@@ -333,6 +378,8 @@ class PitonClient:
         input_data is a dict or an instance of the input type. Raises InputError if this client
         registered the workflow and the input does not fit its type.
         """
+        _target(workflow_type, version, alias)
+        _text("workflow_key", workflow_key, limits.WORKFLOW_KEY)
         input_data = typed.to_json(input_data)
         with self._lock:
             input_type = self._input_types.get(workflow_type)
@@ -381,6 +428,7 @@ class PitonClient:
         The waiting step reads payload, any JSON value, from ctx.resume.payload.
         Reuse signal_id when retrying the same external event.
         """
+        _signal(signal_type, wait_key, signal_id)
         body: dict[str, Any] = {
             "signal_type": signal_type,
             "wait_key": wait_key,
@@ -442,6 +490,11 @@ class PitonClient:
                 {"type": t, "version": self._versions[t]} if self._versions.get(t) else {"type": t}
                 for t in wf_types
             ]
+        _number("workflow_types", len(wf_types), limits.WORKFLOW_TYPES)
+        _number("definitions", len(definitions), limits.DEFINITIONS)
+        _number("lease_ms", self.lease_ms, limits.LEASE_MS)
+        _number("wait_ms", self.poll_wait_ms, limits.WAIT_MS)
+        _text("worker_id", self.worker_id, limits.WORKER_ID)
         if not wf_types:
             raise ValueError("piton: no workflows registered")
 
@@ -528,6 +581,7 @@ class PitonClient:
         step_name = str(task["step_name"])
         workflow_id = str(task["run_id"])
         claim_token = str(task["claim_token"])
+        _text("claim_token", claim_token, limits.CLAIM_TOKEN)
         step_index = int(task["step_index"])
         timeout_ms = int(task.get("timeout_ms") or 0)
         timeout_s = (timeout_ms / 1000.0) if timeout_ms > 0 else 30.0
@@ -668,6 +722,9 @@ class PitonClient:
         elapsed_ms = int((time.monotonic() - started) * 1000)
         if isinstance(result, Directive):
             try:
+                _signal(result.signal_type, result.wait_key)
+                _number("sleep_ms", result.sleep_ms, limits.SLEEP_MS)
+                _number("poll_fallback_ms", result.poll_fallback_ms, limits.POLL_FALLBACK_MS)
                 wire_cp = (
                     self.codec.encode(result.checkpoint)
                     if self.codec is not None and result.checkpoint is not None
