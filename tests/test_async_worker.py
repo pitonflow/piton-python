@@ -1,20 +1,34 @@
 import asyncio
 import threading
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from piton import NonRetryableError, PitonClient, sleep
 
 
 class AsyncWorkerTest(unittest.IsolatedAsyncioTestCase):
-    def test_endpoints(self):
-        self.assertEqual(PitonClient(api_key="key").base_url, "https://pitonflow.com")
-        client = PitonClient("http://localhost:8080/proxy/api/v1/", api_key="key")
-        self.assertEqual(client.base_url, "http://localhost:8080/proxy")
+    def test_hosted_endpoint_only(self):
+        with self.assertRaises(TypeError):
+            PitonClient(base_url="https://unexpected.invalid", api_key="key")
+        with self.assertRaises(TypeError):
+            PitonClient("https://unexpected.invalid", "key")
+        with patch.dict("os.environ", PITON_URL="https://unexpected.invalid"):
+            client = PitonClient(api_key="key")
+            self.assertFalse(hasattr(client, "base_url"))
+            with patch("urllib.request.build_opener") as opener:
+                opener.return_value.open.side_effect = OSError("offline")
+                with self.assertRaises(OSError):
+                    client.get_workflow("demo")
+                self.assertEqual(opener.return_value.open.call_args.args[0].full_url,
+                                 "https://pitonflow.com/api/v1/runs/demo")
+                with self.assertRaises(OSError):
+                    client._poll_request({}, threading.Event())
+                self.assertEqual(opener.return_value.open.call_args.args[0].full_url,
+                                 "https://pitonflow.com/api/v1/workers/poll")
 
     async def test_activity_runs_on_callers_loop(self):
         loop = asyncio.get_running_loop()
-        client = PitonClient("http://localhost")
+        client = PitonClient()
         stop = threading.Event()
         task = dict(type="demo", step_name="step", run_id="run", claim_token="token", step_index=0)
 
@@ -38,13 +52,13 @@ class AsyncWorkerTest(unittest.IsolatedAsyncioTestCase):
         client._poll_request = poll
         await asyncio.wait_for(client.run_worker_async(1, stop_event=stop), 3)
         first, second = [call.args[0] for call in client._report.call_args_list]
-        self.assertEqual(first["outcome"], "sleep")
+        self.assertEqual(first["action"], "sleep")
         self.assertEqual(first["checkpoint"], {"page": 2})
         self.assertTrue(second["non_retryable"])
-        self.assertEqual(second["error"], "declined")
+        self.assertNotIn("error", second)
 
     async def test_cancellation_stops_inflight_activity_without_reporting(self):
-        client = PitonClient("http://localhost")
+        client = PitonClient()
         started = asyncio.Event()
         finished = asyncio.Event()
 

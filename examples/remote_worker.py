@@ -1,8 +1,8 @@
-"""Example remote Python worker connecting to Piton over HTTP(S).
+"""Example remote Python worker connecting to https://pitonflow.com over HTTPS.
 
 Usage:
-    PITON_URL=http://localhost:8080 PITON_API_KEY=ptn_... \
-        PYTHONPATH=src python3 examples/remote_worker.py
+    # Set PITON_API_KEY for a hosted test workspace.
+    PYTHONPATH=src python3 examples/remote_worker.py
 """
 
 import os
@@ -21,7 +21,6 @@ class Order:
 
 
 def main() -> None:
-    base_url = os.environ.get("PITON_URL", "http://localhost:8080")
     api_key = os.environ.get("PITON_API_KEY", "")
     if not api_key:
         print(
@@ -30,7 +29,7 @@ def main() -> None:
         )
         sys.exit(1)
 
-    client = PitonClient(base_url, api_key)
+    client = PitonClient(api_key=api_key)
 
     def validate_order(ctx: StepContext[Order]) -> dict[str, Any]:
         """Check that the order can be shipped."""

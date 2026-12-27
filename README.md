@@ -2,9 +2,8 @@
 
 Zero-dependency Python Remote Worker & Control Plane API client for Piton (Python 3.10+).
 
-Pass a workspace-bound API key; the SDK sends no workspace-selection header. The base URL may
-be the server origin, a reverse-proxy prefix, or end in `/api` or `/api/v1`; v1 is appended
-exactly once. `register_workflow` registers a definition at `/api/v1/workflows`, while
+Pass a workspace-bound API key; the SDK sends no workspace-selection header. The SDK
+connects only to https://pitonflow.com. `register_workflow` registers a definition at `/api/v1/workflows`, while
 `start_workflow` starts a run at `/api/v1/runs`. `get_workflow` returns the wire detail
 `{"run": ..., "attempts": ...}`; run objects identify themselves with `run_id`.
 
@@ -18,8 +17,7 @@ python3 -m pip install "piton-sdk @ git+ssh://git@github.com/pitonflow/piton-pyt
 
 From the SDK directory you can also use `python3 -m pip install .` or
 `python3 -m pip install '.[crypto]'`. The package is not published to PyPI.
-Use `PitonClient(api_key=key)` for https://pitonflow.com. The demo below uses an
-explicit `PITON_URL` so both processes connect to the same test server. Export
+Use a test workspace on https://pitonflow.com. Export
 `PITON_API_KEY` with the `workflow` scope. Save the first block as
 `worker.py` and run `python3 worker.py`.
 Without source access use the [HTTP quickstart](https://pitonflow.com/docs#quickstart).
@@ -30,10 +28,7 @@ from dataclasses import dataclass
 
 from piton import PitonClient, Step, StepContext, Workflow, wait_for_signal
 
-client = PitonClient(
-    base_url=os.environ["PITON_URL"],
-    api_key=os.environ["PITON_API_KEY"],
-)
+client = PitonClient(api_key=os.environ["PITON_API_KEY"])
 
 
 @dataclass
@@ -74,7 +69,7 @@ until a matching step consumes it. A return value of False means no immediate wa
 import os
 from piton import PitonClient
 
-client = PitonClient(os.environ["PITON_URL"], os.environ["PITON_API_KEY"])
+client = PitonClient(api_key=os.environ["PITON_API_KEY"])
 workflow_id, _ = client.start_workflow("order_pipeline", "order:123", {"order_id": "123"})
 client.deliver_signal(
     workflow_id,
@@ -128,12 +123,25 @@ Use a stable idempotency key for external writes.
 For a new run, pass either `version="v2"` or `alias="canary"` to `start_workflow`.
 Omit both to use the default. Keep the original worker version available for existing runs.
 
+## Research demo
+
+[Run the research example](examples/ai_research_agent.py) with a test Piton workspace.
+Planning, both searches, drafting and publication use local sample data. The
+example never calls a model provider. Piton receives the topic, step outputs
+and draft checkpoint and handles the parallel steps and approval signal.
+Use a fictional topic. Pass `--auto-approve` only for an automated smoke test.
+
 ## Typed input
 
 `StepContext[Order]` turns `ctx.input` into an `Order`, and tells Piton what the workflow takes:
 
 - A run whose input does not fit is refused when it is started, with the name of each wrong field.
-- The console shows the fields, and the first paragraph of each step's docstring.
+- Registration includes the field names, types, validation rules and explicit descriptions.
+  Set `Step(..., description="...")` for text you want to show in the console.
+  Explicit Pydantic examples are sent with the schema. Use synthetic data in examples.
+  The SDK omits step and model docstrings and field defaults from registration.
+- To apply defaults locally, start the run with a dict that omits those fields.
+  Passing a populated model instance sends its serialized values, including defaults.
 
 The type can be a dataclass, a `TypedDict` or a Pydantic model, defined at the top level of a
 module. Use `Annotated[str, "What to research"]` to describe a field. Steps that declare a type must
@@ -161,8 +169,32 @@ try:
 except RunNotFoundError:
     ...
 except PitonAPIError as exc:
-    print(exc.code, exc.reason, exc.request_id)
+    print(exc)
 ```
+
+## Worker privacy
+
+The client accepts a string API key. Reading `client.api_key` returns a masked
+credential that displays as `[REDACTED]`, including in `vars(client)` and logs.
+Assign a new string to rotate the key or `""` to clear it. If you need the raw
+value elsewhere, read it from your secret store. The key still exists in memory
+and in the outgoing Authorization header. Do not log request headers.
+
+Automatic worker logs omit service URLs, workflow names, raw errors and response
+bodies. Failure logs include HTTP status, API code and a validated request ID when
+available. The default API error text uses the same summary. The error object
+retains the response body, message and data for explicit inspection. Avoid logging
+these fields or dumping the entire object.
+
+Each client generates a random worker ID and reuses it across polls. The SDK
+does not read or send the machine hostname. A new client gets a new ID.
+
+Workers never include exception messages, categories or stack traces in failure
+reports. Piton uses `action: fail` and `non_retryable` to apply your retry policy.
+Log diagnostics locally with the run ID, step name and attempt. Keep sensitive
+details out of workflow inputs, outputs and checkpoints, which are sent separately.
+
+This SDK sends `action` to `/api/v1/workers/report`.
 
 ## Development
 

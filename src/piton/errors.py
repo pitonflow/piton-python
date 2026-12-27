@@ -1,7 +1,12 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
+
+
+def _valid_request_id(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"req_[A-Za-z0-9]{1,64}", value) is not None
 
 
 class PitonAPIError(RuntimeError):
@@ -23,7 +28,6 @@ class PitonAPIError(RuntimeError):
         self.request_id = ""
         self.data: dict[str, Any] = {}
 
-        where = f"{status}"
         parsed = _parse(body)
         if parsed is not None:
             self.code = parsed["code"]
@@ -36,8 +40,12 @@ class PitonAPIError(RuntimeError):
                 if not isinstance(error, dict):
                     continue
                 self.message += f"; {error.get('field', '')}: {error.get('message', '')}"
-            where = f"code {self.code}"
-        super().__init__(f"piton api {method} {path} ({where}): {self.message}")
+        summary = f"piton api HTTP {status}"
+        if self.code:
+            summary += f" code {self.code}"
+        if _valid_request_id(self.request_id):
+            summary += f" request_id {self.request_id}"
+        super().__init__(summary)
 
 
 def parse_response(method: str, path: str, status: int, body: str) -> dict[str, Any]:

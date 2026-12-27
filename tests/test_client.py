@@ -22,6 +22,15 @@ from piton import (
 
 
 class PitonPythonSDKTest(unittest.TestCase):
+    def use_origin(self, origin: str) -> None:
+        override = mock.patch("piton.client._API_ORIGIN", origin)
+        override.start()
+        self.addCleanup(override.stop)
+
+    def test_client_identity_does_not_read_hostname(self):
+        with mock.patch("socket.gethostname", side_effect=AssertionError("hostname accessed")):
+            self.assertNotEqual(PitonClient().worker_id, PitonClient().worker_id)
+
     def test_register_api_and_worker_lifecycle(self) -> None:
         lock = threading.Lock()
         state: dict[str, Any] = {
@@ -30,6 +39,7 @@ class PitonPythonSDKTest(unittest.TestCase):
             "auth_headers": [],
             "user_agents": set(),
             "poll_count": 0,
+            "polls": [],
         }
 
         class Handler(BaseHTTPRequestHandler):
@@ -91,6 +101,7 @@ class PitonPythonSDKTest(unittest.TestCase):
                     self._write_json(200, {"canceled": True, "status": "canceled"})
                 elif self.path == "/api/v1/workers/poll":
                     with lock:
+                        state["polls"].append(body)
                         state["poll_count"] += 1
                         n = state["poll_count"]
                     if n == 1:
@@ -178,7 +189,8 @@ class PitonPythonSDKTest(unittest.TestCase):
         server_thread.start()
         try:
             stop = threading.Event()
-            client = PitonClient(f"http://127.0.0.1:{port}", "ptn_py_key", poll_wait_ms=100)
+            self.use_origin(f"http://127.0.0.1:{port}")
+            client = PitonClient(api_key="ptn_py_key", poll_wait_ms=100)
 
             def plan(ctx: StepContext) -> dict[str, Any]:
                 return {"plan_for": ctx.input["prompt"]}
@@ -229,20 +241,26 @@ class PitonPythonSDKTest(unittest.TestCase):
 
             with lock:
                 self.assertEqual(state["registered"]["type"], "ai_agent_flow")
+                self.assertGreater(len(state["polls"]), 1)
+                for poll in state["polls"]:
+                    self.assertFalse("hostname" in poll)
+                    self.assertEqual(poll["worker_id"], client.worker_id)
+                self.assertRegex(client.worker_id, r"^py-[0-9a-f]{32}$")
                 reports = state["reports"]
                 self.assertEqual(len(reports), 4)
                 self.assertTrue(
                     all(r.get("run_id") == "wf-py-1" and "workflow_id" not in r for r in reports)
                 )
-                self.assertEqual(reports[0]["outcome"], "completed")
+                self.assertEqual(reports[0]["action"], "complete")
                 self.assertEqual(reports[0]["output"], {"plan_for": "summarize"})
-                self.assertEqual(reports[1]["outcome"], "wait_signal")
+                self.assertEqual(reports[1]["action"], "wait_signal")
                 self.assertEqual(reports[1]["signal_type"], "human_approval")
                 self.assertEqual(reports[1]["generation"], 2)
-                self.assertEqual(reports[2]["outcome"], "sleep")
+                self.assertEqual(reports[2]["action"], "sleep")
                 self.assertEqual(reports[2]["sleep_ms"], 2500)
-                self.assertEqual(reports[3]["outcome"], "failed")
+                self.assertEqual(reports[3]["action"], "fail")
                 self.assertTrue(reports[3]["non_retryable"])
+                self.assertNotIn("error", reports[3])
                 try:
                     version = metadata.version("piton-sdk")
                 except metadata.PackageNotFoundError:
@@ -284,10 +302,8 @@ class PitonPythonSDKTest(unittest.TestCase):
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            client = PitonClient(
-                f"http://127.0.0.1:{port}",
-                heartbeat_interval_s=0.015,
-            )
+            self.use_origin(f"http://127.0.0.1:{port}")
+            client = PitonClient(heartbeat_interval_s=0.015)
             client._workflows["stuck"] = {"hang": lambda _ctx: release.wait(timeout=5.0)}
             worker_thread = threading.Thread(
                 target=client._execute_task,
@@ -349,7 +365,8 @@ class PitonPythonSDKTest(unittest.TestCase):
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            client = PitonClient(f"http://127.0.0.1:{port}", poll_wait_ms=10_000)
+            self.use_origin(f"http://127.0.0.1:{port}")
+            client = PitonClient(poll_wait_ms=10_000)
             client._workflows["flow"] = {"a": lambda _ctx: "ok"}
             stop = threading.Event()
             t = threading.Thread(
@@ -394,7 +411,8 @@ class PitonPythonSDKTest(unittest.TestCase):
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            client = PitonClient(f"http://127.0.0.1:{port}")
+            self.use_origin(f"http://127.0.0.1:{port}")
+            client = PitonClient()
             client._workflows["bad"] = {"step": lambda _ctx: object()}
             client._execute_task(
                 {
@@ -407,9 +425,9 @@ class PitonPythonSDKTest(unittest.TestCase):
                 }
             )
             self.assertEqual(len(reports), 1)
-            self.assertEqual(reports[0]["outcome"], "failed")
+            self.assertEqual(reports[0]["action"], "fail")
             self.assertTrue(reports[0]["non_retryable"])
-            self.assertIn("encode output failed", reports[0]["error"])
+            self.assertNotIn("error", reports[0])
         finally:
             server.shutdown()
             server.server_close()
@@ -439,7 +457,8 @@ class PitonPythonSDKTest(unittest.TestCase):
         proxy_port = proxy.server_address[1]
         threading.Thread(target=proxy.serve_forever, daemon=True).start()
         try:
-            client = PitonClient("http://piton.invalid:4567")
+            self.use_origin("http://piton.invalid:4567")
+            client = PitonClient()
             env = {
                 "HTTP_PROXY": f"http://127.0.0.1:{proxy_port}",
                 "http_proxy": f"http://127.0.0.1:{proxy_port}",
@@ -492,7 +511,8 @@ class PitonPythonSDKTest(unittest.TestCase):
             original_connect(conn)
 
         try:
-            client = PitonClient(f"http://127.0.0.1:{port}")
+            self.use_origin(f"http://127.0.0.1:{port}")
+            client = PitonClient()
             stop = threading.Event()
             result: dict[str, Any] = {}
 
@@ -518,7 +538,7 @@ class PitonPythonSDKTest(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
-    def test_v1_base_prefix_encoded_segments_and_wire(self) -> None:
+    def test_v1_encoded_segments_and_wire(self) -> None:
         paths: list[str] = []
         tenant_headers: list[str | None] = []
 
@@ -552,22 +572,40 @@ class PitonPythonSDKTest(unittest.TestCase):
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            client = PitonClient(f"http://127.0.0.1:{server.server_address[1]}/proxy/api/v1", "key")
+            self.use_origin(f"http://127.0.0.1:{server.server_address[1]}")
+            client = PitonClient(api_key="key")
             client.set_alias("order/blue", "canary?", "v2")
             self.assertEqual(client.start_workflow("order/blue", "business/key")[0], "run-1")
             self.assertEqual(client.get_workflow("id/part")["run"]["run_id"], "id/part")
             self.assertEqual(
                 paths,
                 [
-                    "PUT /proxy/api/v1/workflows/order%2Fblue/aliases/canary%3F",
-                    "POST /proxy/api/v1/runs",
-                    "GET /proxy/api/v1/runs/id%2Fpart",
+                    "PUT /api/v1/workflows/order%2Fblue/aliases/canary%3F",
+                    "POST /api/v1/runs",
+                    "GET /api/v1/runs/id%2Fpart",
                 ],
             )
             self.assertEqual(tenant_headers, [None, None, None])
         finally:
             server.shutdown()
             server.server_close()
+
+
+class ReportPrivacyTest(unittest.TestCase):
+    def test_failure_omits_business_error(self) -> None:
+        def fail(ctx):
+            raise RuntimeError("private detail")
+
+        client = PitonClient()
+        client._workflows = {"demo": {"step": fail}}
+        reports = []
+        client._report = reports.append
+        client._execute_task(dict(type="demo", step_name="step", run_id="demo", claim_token="test", step_index=0))
+        self.assertEqual(reports[0]["action"], "fail")
+        self.assertFalse(reports[0]["non_retryable"])
+        self.assertEqual(set(reports[0]), {
+            "workflow_id", "claim_token", "step_index", "action", "non_retryable", "elapsed_ms",
+        })
 
 
 if __name__ == "__main__":

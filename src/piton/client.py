@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Generic
 
 from . import typed
 from .codec import PayloadCodec
-from .errors import api_error, parse_response
+from .errors import PitonAPIError, _valid_request_id, api_error, parse_response
 
 if TYPE_CHECKING:
     # Type checkers bundle typing_extensions, so nobody has to install it.
@@ -41,7 +41,38 @@ try:
 except metadata.PackageNotFoundError:
     _SDK_VERSION = "0.0.0-dev"
 
+_API_ORIGIN = "https://pitonflow.com"
 _USER_AGENT = f"Piton-Python-SDK/{_SDK_VERSION}"
+
+
+def _log_failure(level: int, event: str, exc: Exception, *, worker: int | None = None) -> None:
+    # Do not pass exception objects to handlers, even as deferred formatting arguments.
+    fields: dict[str, int | str] = {}
+    if worker is not None:
+        fields["worker"] = worker
+    if isinstance(exc, PitonAPIError):
+        if type(exc.status) is int:
+            fields["status"] = exc.status
+        if type(exc.code) is int and exc.code:
+            fields["code"] = exc.code
+        if _valid_request_id(exc.request_id):
+            fields["request_id"] = exc.request_id
+    message = " ".join([event, *(f"{key}={value}" for key, value in fields.items())])
+    logger.log(level, message, extra={"piton": fields})
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never forward a workspace key or workflow body to a redirect target."""
+
+    def redirect_request(self, *args: Any) -> None:
+        return None
+
+
+def _error_body(exc: urllib.error.HTTPError) -> str:
+    with exc:
+        if 300 <= exc.code < 400:
+            return "redirect refused; configure the final Piton URL"
+        return exc.read().decode("utf-8", errors="replace").strip()
 
 
 class Priority(str, Enum):
@@ -144,7 +175,7 @@ class Step:
     max_retry: int = 0
     on_failed: str = ""
     description: str = ""
-    """Shown in the console. Defaults to the first paragraph of the activity's docstring."""
+    """Optional public description shown in the console."""
 
 
 @dataclass(slots=True)
@@ -161,35 +192,62 @@ class Workflow:
     """What the workflow is for. Shown in the console."""
 
 
+class _APIKey:
+    """Keep the raw credential out of repr, vars and string-based logging."""
+
+    __slots__ = ("_value",)
+
+    def __init__(self, value: str) -> None:
+        self._value = value.strip()
+
+    def __bool__(self) -> bool:
+        return bool(self._value)
+
+    def __repr__(self) -> str:
+        return "[REDACTED]"
+
+    def __format__(self, spec: str) -> str:
+        return format(str(self), spec)
+
+    def authorization(self) -> str:
+        return f"Bearer {self._value}"
+
+
 class PitonClient:
-    """Connects an external Python service to Piton Control Plane over HTTP(S)."""
+    """Connects a Python service to https://pitonflow.com over HTTPS."""
 
     def __init__(
         self,
-        base_url: str = "https://pitonflow.com",
-        api_key: str = "",
         *,
+        api_key: str | _APIKey = "",
         request_timeout_s: float = 35.0,
         lease_ms: int = 60_000,
         poll_wait_ms: int = 15_000,
         heartbeat_interval_s: float = 20.0,
         codec: PayloadCodec | None = None,
     ) -> None:
-        self.base_url = base_url.rstrip("/").removesuffix("/api/v1").removesuffix("/api")
-        self.api_key = api_key.strip()
+        self.api_key = api_key
         self.request_timeout_s = request_timeout_s
         self.lease_ms = lease_ms
         self.poll_wait_ms = poll_wait_ms
         self.heartbeat_interval_s = heartbeat_interval_s
         self.codec = codec
-        self.hostname = socket.gethostname() or "unknown"
-        self.worker_id = f"py-{self.hostname}-{uuid.uuid4().hex[:8]}"
+        self.worker_id = f"py-{uuid.uuid4().hex}"
         self._lock = threading.RLock()
         self._workflows: dict[str, dict[str, ActivityFunc]] = {}
         self._versions: dict[str, str] = {}
         self._input_types: dict[str, Any] = {}
         self._typed_steps: set[tuple[str, str]] = set()
         self._active_polls: set[http.client.HTTPConnection] = set()
+
+    @property
+    def api_key(self) -> _APIKey:
+        """A masked credential. Assign a string to replace it or an empty string to clear it."""
+        return self._api_key
+
+    @api_key.setter
+    def api_key(self, value: str | _APIKey) -> None:
+        self._api_key = value if isinstance(value, _APIKey) else _APIKey(value)
 
     def register_workflow(self, workflow: Workflow) -> None:
         """Register the workflow DAG plan with Piton and bind local activity handlers.
@@ -217,8 +275,8 @@ class PitonClient:
                 spec["max_retry"] = int(step.max_retry)
             if step.on_failed:
                 spec["on_failed"] = step.on_failed
-            if description := step.description or typed.summary(step.activity):
-                spec["description"] = description
+            if step.description:
+                spec["description"] = step.description
             specs.append(spec)
             if (input_type := typed.input_type(step.activity, StepContext)) is not None:
                 input_types[step.name] = input_type
@@ -387,12 +445,7 @@ class PitonClient:
         if not wf_types:
             raise ValueError("piton: no workflows registered")
 
-        logger.info(
-            "piton remote worker started url=%s types=%s concurrency=%d",
-            self.base_url,
-            wf_types,
-            concurrency,
-        )
+        logger.info("worker_started concurrency=%d", concurrency)
         threads = [
             threading.Thread(
                 target=self._poll_loop,
@@ -446,7 +499,6 @@ class PitonClient:
                         "lease_ms": self.lease_ms,
                         "wait_ms": self.poll_wait_ms,
                         "worker_id": self.worker_id,
-                        "hostname": self.hostname,
                         "sdk": "python",
                     },
                     stop,
@@ -454,7 +506,7 @@ class PitonClient:
             except Exception as exc:
                 if stop.is_set():
                     return
-                logger.warning("poll error worker=%d error=%s", worker_id, exc)
+                _log_failure(logging.WARNING, "poll_failed", exc, worker=worker_id)
                 stop.wait(timeout=1.0)
                 continue
 
@@ -464,7 +516,7 @@ class PitonClient:
             try:
                 self._execute_task(task, stop, loop)
             except Exception as exc:
-                logger.error("unexpected error executing task worker=%d error=%s", worker_id, exc)
+                _log_failure(logging.ERROR, "task_failed", exc, worker=worker_id)
 
     def _execute_task(
         self,
@@ -489,8 +541,7 @@ class PitonClient:
                     "workflow_id": workflow_id,
                     "claim_token": claim_token,
                     "step_index": step_index,
-                    "outcome": "failed",
-                    "error": f"no local handler registered for {wf_type}.{step_name}",
+                    "action": "fail",
                     "non_retryable": False,
                 }
             )
@@ -525,7 +576,7 @@ class PitonClient:
                     if isinstance(resp, dict) and resp.get("renewed") is False:
                         return
                 except Exception as exc:
-                    logger.debug("heartbeat failed workflow=%s error=%s", workflow_id, exc)
+                    _log_failure(logging.DEBUG, "heartbeat_failed", exc)
 
         hb_thread = threading.Thread(target=heartbeat_loop, daemon=True)
         hb_thread.start()
@@ -549,17 +600,14 @@ class PitonClient:
             step_input: Any = dict(raw_input)
             if is_typed:
                 step_input = typed.parse(input_type, step_input)
-        except Exception as exc:
+        except Exception:
             hb_stop.set()
             self._report(
                 {
                     "workflow_id": workflow_id,
                     "claim_token": claim_token,
                     "step_index": step_index,
-                    "outcome": "failed",
-                    "error": f"input does not match the workflow: {exc}"
-                    if isinstance(exc, typed.InputError)
-                    else f"decode payload failed: {exc}",
+                    "action": "fail",
                     "non_retryable": True,
                 }
             )
@@ -608,8 +656,7 @@ class PitonClient:
                     "workflow_id": workflow_id,
                     "claim_token": claim_token,
                     "step_index": step_index,
-                    "outcome": "failed",
-                    "error": str(exc),
+                    "action": "fail",
                     "non_retryable": isinstance(exc, NonRetryableError),
                     "elapsed_ms": elapsed_ms,
                 }
@@ -627,14 +674,13 @@ class PitonClient:
                     else result.checkpoint
                 )
                 json.dumps(wire_cp)
-            except Exception as exc:
+            except Exception:
                 self._report(
                     {
                         "workflow_id": workflow_id,
                         "claim_token": claim_token,
                         "step_index": step_index,
-                        "outcome": "failed",
-                        "error": f"encode checkpoint failed: {exc}",
+                        "action": "fail",
                         "non_retryable": True,
                         "elapsed_ms": elapsed_ms,
                     }
@@ -645,7 +691,7 @@ class PitonClient:
                     "workflow_id": workflow_id,
                     "claim_token": claim_token,
                     "step_index": step_index,
-                    "outcome": result.outcome,
+                    "action": result.outcome,
                     "checkpoint": wire_cp,
                     "sleep_ms": result.sleep_ms,
                     "signal_type": result.signal_type,
@@ -664,14 +710,13 @@ class PitonClient:
                 else result
             )
             json.dumps(wire_output)
-        except Exception as exc:
+        except Exception:
             self._report(
                 {
                     "workflow_id": workflow_id,
                     "claim_token": claim_token,
                     "step_index": step_index,
-                    "outcome": "failed",
-                    "error": f"encode output failed: {exc}",
+                    "action": "fail",
                     "non_retryable": True,
                     "elapsed_ms": elapsed_ms,
                 }
@@ -682,7 +727,7 @@ class PitonClient:
                 "workflow_id": workflow_id,
                 "claim_token": claim_token,
                 "step_index": step_index,
-                "outcome": "completed",
+                "action": "complete",
                 "output": wire_output,
                 "elapsed_ms": elapsed_ms,
             }
@@ -714,21 +759,19 @@ class PitonClient:
             del wire_payload["workflow_id"]
             self._request_json("POST", "/api/v1/workers/report", wire_payload)
         except Exception as exc:
-            logger.error("report step outcome failed error=%s", exc)
+            _log_failure(logging.ERROR, "report_failed", exc)
 
     def _request_headers(self, *, has_body: bool) -> dict[str, str]:
         headers = {"User-Agent": _USER_AGENT}
         if has_body:
             headers["Content-Type"] = "application/json"
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
+        key = self.api_key
+        if key:
+            headers["Authorization"] = key.authorization()
         return headers
 
     def _poll_request(self, body: dict[str, Any], stop: threading.Event) -> dict[str, Any]:
-        url = f"{self.base_url}/api/v1/workers/poll"
-        parsed = urllib.parse.urlsplit(url)
-        if parsed.scheme not in ("http", "https") or not parsed.hostname:
-            return self._request_json("POST", "/api/v1/workers/poll", body)
+        url = f"{_API_ORIGIN}/api/v1/workers/poll"
         if stop.is_set():
             return {}
 
@@ -763,7 +806,7 @@ class PitonClient:
             def https_open(self, req: urllib.request.Request) -> Any:
                 return self.do_open(TrackingHTTPSConnection, req, context=self._context)
 
-        opener = urllib.request.build_opener(TrackingHTTPHandler(), TrackingHTTPSHandler())
+        opener = urllib.request.build_opener(_NoRedirect(), TrackingHTTPHandler(), TrackingHTTPSHandler())
         req = urllib.request.Request(url, data=data, headers=headers, method="POST")
         try:
             with opener.open(req, timeout=self.request_timeout_s) as resp:
@@ -772,7 +815,7 @@ class PitonClient:
                     raise api_error("POST", "/api/v1/workers/poll", resp.status, raw.strip())
                 return parse_response("POST", "/api/v1/workers/poll", resp.status, raw)
         except urllib.error.HTTPError as exc:
-            raw = exc.read().decode("utf-8", errors="replace").strip()
+            raw = _error_body(exc)
             raise api_error("POST", "/api/v1/workers/poll", exc.code, raw) from exc
         finally:
             with lock:
@@ -790,14 +833,14 @@ class PitonClient:
     ) -> dict[str, Any]:
         data = json.dumps(body).encode("utf-8") if body is not None else None
         req = urllib.request.Request(
-            f"{self.base_url}{path}",
+            f"{_API_ORIGIN}{path}",
             data=data,
             headers=self._request_headers(has_body=data is not None),
             method=method,
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.request_timeout_s) as resp:
+            with urllib.request.build_opener(_NoRedirect()).open(req, timeout=self.request_timeout_s) as resp:
                 return parse_response(method, path, resp.status, resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace").strip()
+            err_body = _error_body(exc)
             raise api_error(method, path, exc.code, err_body) from exc

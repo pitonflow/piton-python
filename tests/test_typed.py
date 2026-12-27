@@ -1,5 +1,6 @@
 import enum
 import functools
+import json
 import unittest
 import uuid
 from dataclasses import dataclass, field
@@ -7,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, TypedDict
 
 from piton import InputError, PitonClient, Step, StepContext, Workflow
-from piton.typed import input_type, parse, schema, summary, to_json
+from piton.typed import input_type, parse, schema, to_json
 
 
 class Tone(enum.Enum):
@@ -80,7 +81,7 @@ class FakeClient(PitonClient):
     """Keeps the requests instead of sending them."""
 
     def __init__(self, **options: Any) -> None:
-        super().__init__("http://piton.test", "key", **options)
+        super().__init__(api_key="key", **options)
         self.sent: list[tuple[str, Any]] = []
 
     def _request_json(self, method, path, payload=None):
@@ -132,10 +133,6 @@ class InputTypeTest(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "Tree contains itself"):
             schema(Tree)
 
-    def test_summary_is_the_first_paragraph(self) -> None:
-        self.assertEqual(summary(research), "Search the web for the topic.")
-        self.assertEqual(summary(untyped), "")
-
 
 class SchemaTest(unittest.TestCase):
     def test_dataclass(self) -> None:
@@ -144,17 +141,15 @@ class SchemaTest(unittest.TestCase):
             {
                 "type": "object",
                 "title": "Brief",
-                "description": "What to write about.",
                 "properties": {
                     "topic": {"type": "string", "description": "What to research"},
                     "due": {"type": "string", "format": "date-time"},
-                    "max_pages": {"type": "integer", "default": 5},
-                    "tone": {"enum": ["formal", "casual"], "default": "formal"},
-                    "mode": {"enum": ["fast", "deep"], "default": "fast"},
-                    "budget": {"type": ["number", "null"], "default": None},
+                    "max_pages": {"type": "integer"},
+                    "tone": {"enum": ["formal", "casual"]},
+                    "mode": {"enum": ["fast", "deep"]},
+                    "budget": {"type": ["number", "null"]},
                     "sources": {
                         "type": "array",
-                        "default": [],
                         "items": {
                             "type": "object",
                             "title": "Source",
@@ -214,8 +209,26 @@ class ClientTest(unittest.TestCase):
         body = self.client().sent[0][1]
         self.assertEqual(body["description"], "Write a brief")
         self.assertEqual(body["input_schema"], schema(Brief))
-        descriptions = [step["description"] for step in body["steps"]]
-        self.assertEqual(descriptions, ["Search the web for the topic.", "Post it"])
+        self.assertNotIn("description", body["steps"][0])
+        self.assertEqual(body["steps"][1]["description"], "Post it")
+
+    def test_registration_omits_private_metadata(self) -> None:
+        @dataclass
+        class Private:
+            """private-model-doc"""
+
+            default: str = "private-default"
+
+        def activity(ctx: StepContext[Private]) -> str:
+            """private-step-doc"""
+            return ctx.input.default
+
+        client = FakeClient()
+        client.register_workflow(Workflow("brief", [Step("read", activity)]))
+        body = client.sent[0][1]
+        self.assertNotIn("private-", json.dumps(body))
+        self.assertIn("default", body["input_schema"]["properties"])
+        self.assertEqual(client.run("read", {})["output"], "private-default")
 
     def test_steps_must_agree(self) -> None:
         def other(ctx: StepContext[Source]) -> None: ...
@@ -241,10 +254,51 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(client.run("publish", data)["output"], data)
         report = client.run("research", {"due": DUE})
         self.assertTrue(report["non_retryable"])
-        self.assertEqual(report["error"], "input does not match the workflow: topic: missing")
+        self.assertNotIn("error", report)
 
 
 class PydanticTest(unittest.TestCase):
+    def test_nested_registration_metadata(self) -> None:
+        try:
+            from pydantic import BaseModel, Field
+        except ImportError:
+            self.skipTest("pydantic is not installed")
+
+        class Nested(BaseModel):
+            """private-nested-doc"""
+
+            default: str = Field("private-default", description="Public label")
+            description: int = Field(2, ge=1, examples=[123456])
+            examples: str = Field("", examples=["field-example"])
+            example: str = Field("", json_schema_extra={"example": "legacy-example"})
+
+        class Request(BaseModel):
+            """private-request-doc"""
+
+            items: list[Nested]
+            model_config = {"json_schema_extra": {"examples": [{"items": [{"default": "demo", "description": 1}]}]}}
+
+        def activity(ctx: StepContext[Request]) -> None:
+            """private-step-doc"""
+
+        client = FakeClient()
+        client.register_workflow(Workflow("brief", [Step("read", activity)]))
+        body = client.sent[0][1]
+        self.assertNotIn("private-", json.dumps(body))
+        registered = body["input_schema"]
+        self.assertEqual(registered["required"], ["items"])
+        fields = registered["$defs"]["Nested"]["properties"]
+        self.assertEqual(fields["default"]["description"], "Public label")
+        self.assertEqual(registered["examples"], [{"items": [{"default": "demo", "description": 1}]}])
+        self.assertEqual(fields["description"]["examples"], [123456])
+        self.assertEqual(fields["examples"]["examples"], ["field-example"])
+        self.assertEqual(fields["example"]["example"], "legacy-example")
+        self.assertEqual(fields["examples"]["type"], "string")
+        self.assertEqual(fields["example"]["type"], "string")
+        self.assertNotIn("default", fields["description"])
+        self.assertEqual(fields["description"]["minimum"], 1)
+        self.assertEqual(parse(Request, {"items": [{}]}).items[0].default, "private-default")
+
     def test_model(self) -> None:
         try:
             from pydantic import BaseModel

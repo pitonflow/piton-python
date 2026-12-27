@@ -85,18 +85,35 @@ def input_type(activity: Callable[..., Any], context: type) -> Any:
     return declared
 
 
-def summary(activity: Callable[..., Any]) -> str:
-    """Return the first paragraph of the docstring of a step, on one line."""
-    if not inspect.isroutine(activity):
-        return ""
-    return " ".join((inspect.getdoc(activity) or "").split("\n\n")[0].split())[:2000]
-
-
 def schema(tp: Any) -> dict[str, Any]:
     """Return the JSON Schema of an input type."""
     if _is_model(tp):
-        return tp.model_json_schema()
+        return _registration_schema(tp.model_json_schema())
     return _schema(tp, _name(tp), ())
+
+
+def _registration_schema(node: Any, *, field: bool = False) -> Any:
+    """Keep Pydantic validation rules and field descriptions, omitting model docs and defaults."""
+    if isinstance(node, list):
+        return [_registration_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out = {}
+    for key, value in node.items():
+        if key == "default" or (key == "description" and not field):
+            continue
+        # These maps contain user-defined names, including "default" and "description".
+        if key in ("properties", "$defs", "definitions", "patternProperties", "dependentSchemas"):
+            out[key] = {
+                name: _registration_schema(child, field=key == "properties")
+                for name, child in value.items()
+            }
+        elif key in ("enum", "const", "example", "examples", "discriminator", "dependentRequired"):
+            # Literal data and mappings are not schema nodes.
+            out[key] = value
+        else:
+            out[key] = _registration_schema(value)
+    return out
 
 
 def parse(tp: Any, value: Any, *, strict: bool = False) -> Any:
@@ -173,12 +190,10 @@ def _bare_schema(tp: Any, path: str, parents: tuple[Any, ...]) -> dict[str, Any]
 
     properties: dict[str, Any] = {}
     required = []
-    for name, (field_type, needed, default) in _fields(tp).items():
+    for name, (field_type, needed) in _fields(tp).items():
         properties[name] = _schema(field_type, f"{path}.{name}", (*parents, tp))
         if needed:
             required.append(name)
-        elif default is not dataclasses.MISSING:
-            properties[name]["default"] = to_json(default)
     out: dict[str, Any] = {
         "type": "object",
         "title": tp.__name__,
@@ -187,35 +202,26 @@ def _bare_schema(tp: Any, path: str, parents: tuple[Any, ...]) -> dict[str, Any]
     }
     if required:
         out["required"] = required
-    # dataclass writes a docstring of its own, which only repeats the fields.
-    doc = inspect.cleandoc(tp.__doc__ or "")
-    if doc and not doc.startswith(f"{tp.__name__}("):
-        out["description"] = doc
     return out
 
 
-def _fields(tp: Any) -> dict[str, tuple[Any, bool, Any]]:
-    """Return the type, whether it is required, and the default of each field."""
+def _fields(tp: Any) -> dict[str, tuple[Any, bool]]:
+    """Return each field type and whether it is required."""
     try:
         hints = typing.get_type_hints(tp, include_extras=True)
     except NameError as exc:
         raise _unresolved(tp, exc.name) from exc
     if is_typeddict(tp):
-        return {
-            name: (hint, name in _required_keys(tp, hints), dataclasses.MISSING)
-            for name, hint in hints.items()
-        }
+        required = _required_keys(tp, hints)
+        return {name: (hint, name in required) for name, hint in hints.items()}
     out = {}
     for field in dataclasses.fields(tp):
         if not field.init:
             continue
-        default = field.default
-        if field.default_factory in (list, dict):
-            default = field.default_factory()
         needed = (
             field.default is dataclasses.MISSING and field.default_factory is dataclasses.MISSING
         )
-        out[field.name] = (hints[field.name], needed, default)
+        out[field.name] = (hints[field.name], needed)
     return out
 
 
@@ -277,7 +283,7 @@ def _parse(tp: Any, value: Any, path: str, strict: bool) -> Any:
     fields = _fields(tp)
     problems = [
         f"{_join(path, name)}: missing"
-        for name, (_, needed, _) in fields.items()
+        for name, (_, needed) in fields.items()
         if needed and name not in value
     ]
     if strict:
@@ -286,7 +292,7 @@ def _parse(tp: Any, value: Any, path: str, strict: bool) -> Any:
         raise InputError("; ".join(problems))
     parsed = {
         name: _parse(field_type, value[name], _join(path, name), strict)
-        for name, (field_type, _, _) in fields.items()
+        for name, (field_type, _) in fields.items()
         if name in value
     }
     if is_typeddict(tp):
