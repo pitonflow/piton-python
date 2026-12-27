@@ -86,7 +86,7 @@ client.deliver_signal(
 ## Async workers
 
 Use `await client.run_worker_async(concurrency=4)` inside an existing event loop.
-Coroutine activities run on that loop, so they can share an async database pool.
+Coroutine activities run on that loop and can share asynchronous clients.
 Synchronous activities and polling use threads. The other client methods are
 blocking, so use `asyncio.to_thread` when calling them from the event loop.
 

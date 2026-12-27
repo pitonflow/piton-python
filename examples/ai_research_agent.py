@@ -13,7 +13,7 @@ approval via Piton's durable WaitForSignal + Checkpoint primitives:
 Usage:
     # Set PITON_API_KEY for a test workspace on https://pitonflow.com.
     PYTHONPATH=src \
-      python3 examples/ai_research_agent.py --trigger "Postgres durable workflows"
+      python3 examples/ai_research_agent.py --trigger "resumable workflows"
 
 """
 
@@ -50,8 +50,8 @@ def build_workflow() -> Workflow:
             "source": "internal_kb",
             "query": query,
             "hits": [
-                "Piton persists step outputs & checkpoints in PostgreSQL JSONB.",
-                "Failed runs replay only failed steps, preserving completed token spend.",
+                "Piton preserves completed step outputs and saved checkpoints.",
+                "Replaying a failed run reuses completed steps.",
             ],
         }
 
@@ -65,7 +65,7 @@ def build_workflow() -> Workflow:
             "source": "web_search",
             "query": query,
             "hits": [
-                "Remote Worker pull protocol keeps internal databases behind the firewall.",
+                "Workers connect to Piton without opening inbound ports.",
                 "WaitForSignal enables multi-day human-in-the-loop approvals with zero idle threads.",
             ],
         }
