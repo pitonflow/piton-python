@@ -9,10 +9,10 @@ connects only to https://pitonflow.com. `register_workflow` registers a definiti
 
 ## Quick Start
 
-With private repository access and GitHub SSH authentication, install in a virtual environment:
+Install from GitHub in a virtual environment:
 
 ```sh
-python3 -m pip install "piton-sdk @ git+ssh://git@github.com/pitonflow/piton-python.git@main"
+python3 -m pip install "piton-sdk @ git+https://github.com/pitonflow/piton-python.git@main"
 ```
 
 From the SDK directory you can also use `python3 -m pip install .` or
@@ -20,7 +20,7 @@ From the SDK directory you can also use `python3 -m pip install .` or
 Use a test workspace on https://pitonflow.com. Export
 `PITON_API_KEY` with the `workflow` scope. Save the first block as
 `worker.py` and run `python3 worker.py`.
-Without source access use the [HTTP quickstart](https://pitonflow.com/docs#quickstart).
+To use the API directly, see the [HTTP quickstart](https://pitonflow.com/docs#quickstart).
 
 ```python
 import os
@@ -248,3 +248,7 @@ String lengths count Unicode code points before trimming. Dependency names follo
 Workflow types and step names allow multilingual text, internal spaces and punctuation except angle brackets. Versions allow `[A-Za-z0-9_.+-]`, aliases allow `[A-Za-z0-9_.-]`. `workflow_key`, `signal_id` and `wait_key` accept visible characters and internal spaces, e.g. `order/2026/12345`. Do not pad names or keys with spaces. Metadata rejects control, zero-width and bidi formatting characters. Descriptions allow LF and CRLF. JSON payloads retain their content.
 
 <!-- end limits -->
+
+## License
+
+[MIT](LICENSE)
