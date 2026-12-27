@@ -20,7 +20,7 @@ From the SDK directory you can also use `python3 -m pip install .` or
 `python3 -m pip install '.[crypto]'`. The package is not published to PyPI.
 Use `PitonClient(api_key=key)` for https://pitonflow.com. The demo below uses an
 explicit `PITON_URL` so both processes connect to the same test server. Export
-`PITON_API_KEY` with both client and worker scopes. Save the first block as
+`PITON_API_KEY` with the `workflow` scope. Save the first block as
 `worker.py` and run `python3 worker.py`.
 Without source access use the [HTTP quickstart](https://pitonflow.com/docs#quickstart).
 
@@ -77,7 +77,10 @@ from piton import PitonClient
 client = PitonClient(os.environ["PITON_URL"], os.environ["PITON_API_KEY"])
 workflow_id, _ = client.start_workflow("order_pipeline", "order:123", {"order_id": "123"})
 client.deliver_signal(
-    workflow_id, "approval", "order:123", payload={"approved": True, "by": "dana"},
+    workflow_id,
+    "approval",
+    "order:123",
+    payload={"approved": True, "by": "dana"},
     signal_id=f"{workflow_id}:approval:1",
 )
 ```
@@ -96,9 +99,11 @@ blocking, so use `asyncio.to_thread` when calling them from the event loop.
 import asyncio
 from piton import Step, Workflow
 
+
 async def fetch(ctx):
     await asyncio.sleep(0)
     return {"received": ctx.input}
+
 
 async def serve(client):
     workflow = Workflow(type="async_demo", steps=[Step(name="fetch", activity=fetch, max_retry=1)])

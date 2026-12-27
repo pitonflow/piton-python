@@ -5,6 +5,7 @@ import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import metadata
 from typing import Any
 from unittest import mock
 
@@ -27,6 +28,7 @@ class PitonPythonSDKTest(unittest.TestCase):
             "registered": None,
             "reports": [],
             "auth_headers": [],
+            "user_agents": set(),
             "poll_count": 0,
         }
 
@@ -58,6 +60,7 @@ class PitonPythonSDKTest(unittest.TestCase):
             def do_GET(self) -> None:  # noqa: N802
                 with lock:
                     state["auth_headers"].append(self.headers.get("Authorization"))
+                    state["user_agents"].add(self.headers.get("User-Agent"))
                 if self.path == "/api/v1/runs/wf-py-1":
                     self._write_json(
                         200, {"run": {"run_id": "wf-py-1", "status": "completed"}, "attempts": []}
@@ -69,6 +72,7 @@ class PitonPythonSDKTest(unittest.TestCase):
                 body = self._read_json()
                 with lock:
                     state["auth_headers"].append(self.headers.get("Authorization"))
+                    state["user_agents"].add(self.headers.get("User-Agent"))
 
                 if self.path == "/api/v1/workflows":
                     with lock:
@@ -239,6 +243,11 @@ class PitonPythonSDKTest(unittest.TestCase):
                 self.assertEqual(reports[2]["sleep_ms"], 2500)
                 self.assertEqual(reports[3]["outcome"], "failed")
                 self.assertTrue(reports[3]["non_retryable"])
+                try:
+                    version = metadata.version("piton-sdk")
+                except metadata.PackageNotFoundError:
+                    version = "0.0.0-dev"
+                self.assertEqual(state["user_agents"], {f"Piton-Python-SDK/{version}"})
                 self.assertTrue(all(h == "Bearer ptn_py_key" for h in state["auth_headers"]))
         finally:
             server.shutdown()

@@ -17,6 +17,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
+from importlib import metadata
 from typing import TYPE_CHECKING, Any, Generic
 
 from . import typed
@@ -34,6 +35,13 @@ else:
     InputT = TypeVar("InputT")
 
 logger = logging.getLogger("piton.sdk")
+
+try:
+    _SDK_VERSION = metadata.version("piton-sdk")
+except metadata.PackageNotFoundError:
+    _SDK_VERSION = "0.0.0-dev"
+
+_USER_AGENT = f"Piton-Python-SDK/{_SDK_VERSION}"
 
 
 class Priority(str, Enum):
@@ -708,6 +716,14 @@ class PitonClient:
         except Exception as exc:
             logger.error("report step outcome failed error=%s", exc)
 
+    def _request_headers(self, *, has_body: bool) -> dict[str, str]:
+        headers = {"User-Agent": _USER_AGENT}
+        if has_body:
+            headers["Content-Type"] = "application/json"
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
     def _poll_request(self, body: dict[str, Any], stop: threading.Event) -> dict[str, Any]:
         url = f"{self.base_url}/api/v1/workers/poll"
         parsed = urllib.parse.urlsplit(url)
@@ -717,9 +733,7 @@ class PitonClient:
             return {}
 
         data = json.dumps(body).encode("utf-8")
-        headers: dict[str, str] = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
+        headers = self._request_headers(has_body=True)
 
         lock = self._lock
         created: list[http.client.HTTPConnection] = []
@@ -775,16 +789,10 @@ class PitonClient:
         body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        headers: dict[str, str] = {}
-        if data is not None:
-            headers["Content-Type"] = "application/json"
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-
         req = urllib.request.Request(
             f"{self.base_url}{path}",
             data=data,
-            headers=headers,
+            headers=self._request_headers(has_body=data is not None),
             method=method,
         )
         try:
