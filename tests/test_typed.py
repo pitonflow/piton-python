@@ -276,7 +276,11 @@ class PydanticTest(unittest.TestCase):
             """private-request-doc"""
 
             items: list[Nested]
-            model_config = {"json_schema_extra": {"examples": [{"items": [{"default": "demo", "description": 1}]}]}}
+            model_config = {
+                "json_schema_extra": {
+                    "examples": [{"items": [{"default": "demo", "description": 1}]}]
+                }
+            }
 
         def activity(ctx: StepContext[Request]) -> None:
             """private-step-doc"""
@@ -289,7 +293,9 @@ class PydanticTest(unittest.TestCase):
         self.assertEqual(registered["required"], ["items"])
         fields = registered["$defs"]["Nested"]["properties"]
         self.assertEqual(fields["default"]["description"], "Public label")
-        self.assertEqual(registered["examples"], [{"items": [{"default": "demo", "description": 1}]}])
+        self.assertEqual(
+            registered["examples"], [{"items": [{"default": "demo", "description": 1}]}]
+        )
         self.assertEqual(fields["description"]["examples"], [123456])
         self.assertEqual(fields["examples"]["examples"], ["field-example"])
         self.assertEqual(fields["example"]["example"], "legacy-example")

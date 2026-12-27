@@ -806,7 +806,9 @@ class PitonClient:
             def https_open(self, req: urllib.request.Request) -> Any:
                 return self.do_open(TrackingHTTPSConnection, req, context=self._context)
 
-        opener = urllib.request.build_opener(_NoRedirect(), TrackingHTTPHandler(), TrackingHTTPSHandler())
+        opener = urllib.request.build_opener(
+            _NoRedirect(), TrackingHTTPHandler(), TrackingHTTPSHandler()
+        )
         req = urllib.request.Request(url, data=data, headers=headers, method="POST")
         try:
             with opener.open(req, timeout=self.request_timeout_s) as resp:
@@ -839,7 +841,9 @@ class PitonClient:
             method=method,
         )
         try:
-            with urllib.request.build_opener(_NoRedirect()).open(req, timeout=self.request_timeout_s) as resp:
+            with urllib.request.build_opener(_NoRedirect()).open(
+                req, timeout=self.request_timeout_s
+            ) as resp:
                 return parse_response(method, path, resp.status, resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             err_body = _error_body(exc)

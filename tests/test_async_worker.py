@@ -19,12 +19,16 @@ class AsyncWorkerTest(unittest.IsolatedAsyncioTestCase):
                 opener.return_value.open.side_effect = OSError("offline")
                 with self.assertRaises(OSError):
                     client.get_workflow("demo")
-                self.assertEqual(opener.return_value.open.call_args.args[0].full_url,
-                                 "https://pitonflow.com/api/v1/runs/demo")
+                self.assertEqual(
+                    opener.return_value.open.call_args.args[0].full_url,
+                    "https://pitonflow.com/api/v1/runs/demo",
+                )
                 with self.assertRaises(OSError):
                     client._poll_request({}, threading.Event())
-                self.assertEqual(opener.return_value.open.call_args.args[0].full_url,
-                                 "https://pitonflow.com/api/v1/workers/poll")
+                self.assertEqual(
+                    opener.return_value.open.call_args.args[0].full_url,
+                    "https://pitonflow.com/api/v1/workers/poll",
+                )
 
     async def test_activity_runs_on_callers_loop(self):
         loop = asyncio.get_running_loop()

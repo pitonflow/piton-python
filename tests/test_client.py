@@ -600,12 +600,22 @@ class ReportPrivacyTest(unittest.TestCase):
         client._workflows = {"demo": {"step": fail}}
         reports = []
         client._report = reports.append
-        client._execute_task(dict(type="demo", step_name="step", run_id="demo", claim_token="test", step_index=0))
+        client._execute_task(
+            dict(type="demo", step_name="step", run_id="demo", claim_token="test", step_index=0)
+        )
         self.assertEqual(reports[0]["action"], "fail")
         self.assertFalse(reports[0]["non_retryable"])
-        self.assertEqual(set(reports[0]), {
-            "workflow_id", "claim_token", "step_index", "action", "non_retryable", "elapsed_ms",
-        })
+        self.assertEqual(
+            set(reports[0]),
+            {
+                "workflow_id",
+                "claim_token",
+                "step_index",
+                "action",
+                "non_retryable",
+                "elapsed_ms",
+            },
+        )
 
 
 if __name__ == "__main__":

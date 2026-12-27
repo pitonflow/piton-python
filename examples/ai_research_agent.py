@@ -130,7 +130,9 @@ def build_workflow() -> Workflow:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Simulated research with real Piton scheduling and approval")
+    parser = argparse.ArgumentParser(
+        description="Simulated research with real Piton scheduling and approval"
+    )
     parser.add_argument("--workspace", default=os.environ.get("PITON_WORKSPACE", "default"))
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument(
@@ -150,7 +152,9 @@ def main() -> None:
         parser.error("Set PITON_API_KEY for a test workspace on https://pitonflow.com")
     client = PitonClient(api_key=api_key, poll_wait_ms=5_000)
     client.register_workflow(build_workflow())
-    print(f"[agent] registered 'ai_research_agent' on https://pitonflow.com (workspace={args.workspace})")
+    print(
+        f"[agent] registered 'ai_research_agent' on https://pitonflow.com (workspace={args.workspace})"
+    )
 
     stop = threading.Event()
 
